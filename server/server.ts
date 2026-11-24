@@ -1,0 +1,98 @@
+// Dev server: REST command path + device WebSocket. Local-only (binds 127.0.0.1, plain ws).
+// shortcut: static dev tokens, no leases, no TLS/mTLS, in-memory state; replace with OIDC + per-device mTLS + leases before leaving localhost.
+import http from 'node:http';
+import { WebSocketServer, WebSocket } from 'ws';
+
+const OWNER = process.env.OWNER_TOKEN ?? 'dev-owner';
+const DEVICE = process.env.DEVICE_TOKEN ?? 'dev-device';
+const PORT = Number(process.env.PORT ?? 8080);
+const ACTIONS = new Set(['press_key', 'type_text', 'move_mouse', 'click_mouse', 'scroll_mouse', 'release_all']);
+const MAX_BODY = 8192;
+const ACK_TIMEOUT_MS = 3000;
+
+type Dev = { ws: WebSocket; armed: boolean; lastSeq: number; pending: Map<string, (state: string) => void> };
+const devices = new Map<string, Dev>();
+
+const audit = (o: object) => console.log(JSON.stringify({ t: new Date().toISOString(), ...o })); // never log args/text
+
+function validate(b: any): string | null {
+  if (!b || typeof b !== 'object') return 'body must be an object';
+  if (b.v !== 1) return 'unsupported version';
+  if (typeof b.commandId !== 'string' || !b.commandId || b.commandId.length > 64) return 'bad commandId';
+  if (!Number.isInteger(b.seq)) return 'bad seq';
+  if (!Number.isInteger(b.expiresAt) || b.expiresAt <= Date.now()) return 'expired or bad expiresAt';
+  if (!ACTIONS.has(b.action)) return 'unknown action';
+  if (b.action === 'type_text' && !(typeof b.args?.text === 'string' && b.args.text.length <= 256 && /^[\x20-\x7e]*$/.test(b.args.text)))
+    return 'type_text needs printable US-ASCII text, max 256 chars';
+  return null;
+}
+
+const send = (res: http.ServerResponse, code: number, body: object) => {
+  res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+};
+
+const readBody = (req: http.IncomingMessage) =>
+  new Promise<string>((resolve, reject) => {
+    let s = '';
+    req.on('data', (c) => { s += c; if (s.length > MAX_BODY) { reject(new Error('too large')); req.destroy(); } });
+    req.on('end', () => resolve(s));
+    req.on('error', reject);
+  });
+
+const server = http.createServer(async (req, res) => {
+  const m = req.url?.match(/^\/api\/v1\/devices\/([\w-]{1,64})\/(status|commands)$/);
+  if (!m) return send(res, 404, { error: 'not found' });
+  if (req.headers.authorization !== `Bearer ${OWNER}`) return send(res, 401, { error: 'unauthorized' });
+  const [, id, route] = m;
+  const dev = devices.get(id);
+
+  if (route === 'status' && req.method === 'GET')
+    return send(res, 200, { connected: !!dev, armed: dev?.armed ?? false, lastSeq: dev?.lastSeq ?? 0 });
+  if (route !== 'commands' || req.method !== 'POST') return send(res, 405, { error: 'method not allowed' });
+
+  let cmd: any;
+  try { cmd = JSON.parse(await readBody(req)); } catch { return send(res, 400, { error: 'invalid json' }); }
+  const bad = validate(cmd);
+  if (bad) return send(res, 400, { error: bad });
+  if (!dev) return send(res, 409, { error: 'device offline' });
+  if (!dev.armed && cmd.action !== 'release_all') { audit({ device: id, action: cmd.action, outcome: 'rejected_disarmed' }); return send(res, 409, { error: 'device disarmed' }); }
+  if (cmd.seq <= dev.lastSeq) { audit({ device: id, action: cmd.action, outcome: 'rejected_stale_seq' }); return send(res, 409, { error: 'stale or duplicate seq' }); }
+  dev.lastSeq = cmd.seq;
+
+  const outcome = await new Promise<string>((resolve) => {
+    const timer = setTimeout(() => { dev.pending.delete(cmd.commandId); resolve('outcome_unknown'); }, ACK_TIMEOUT_MS); // never auto-resend
+    dev.pending.set(cmd.commandId, (state) => { clearTimeout(timer); resolve(state); });
+    dev.ws.send(JSON.stringify({ type: 'command', ...cmd }));
+  });
+  audit({ device: id, action: cmd.action, commandId: cmd.commandId, outcome });
+  send(res, 200, { commandId: cmd.commandId, state: outcome });
+});
+
+const wss = new WebSocketServer({ server, path: '/device' });
+wss.on('connection', (ws) => {
+  let id: string | null = null;
+  ws.on('message', (raw) => {
+    let msg: any;
+    try { msg = JSON.parse(raw.toString()); } catch { return ws.close(1003); }
+    if (!id) { // first message must be hello with the device token
+      if (msg.type !== 'hello' || msg.token !== DEVICE || !/^[\w-]{1,64}$/.test(msg.deviceId ?? '')) return ws.close(1008);
+      id = msg.deviceId;
+      devices.get(id!)?.ws.close(1000); // newer connection wins
+      devices.set(id!, { ws, armed: false, lastSeq: 0, pending: new Map() }); // always start disarmed
+      return audit({ device: id, event: 'connected' });
+    }
+    const dev = devices.get(id);
+    if (!dev || dev.ws !== ws) return;
+    if (msg.type === 'state') { dev.armed = msg.armed === true; audit({ device: id, event: 'armed', armed: dev.armed }); }
+    if (msg.type === 'ack') dev.pending.get(msg.commandId)?.(msg.state === 'hid_sent' ? 'hid_sent' : 'rejected');
+  });
+  ws.on('close', () => {
+    const dev = id && devices.get(id);
+    if (!dev || dev.ws !== ws) return;
+    dev.pending.forEach((r) => r('outcome_unknown'));
+    devices.delete(id!);
+    audit({ device: id, event: 'disconnected' });
+  });
+});
+
+server.listen(PORT, '127.0.0.1', () => console.log(`server on http://127.0.0.1:${PORT} (ws /device)`));

@@ -1,0 +1,1 @@
+{ "v": 1, "commandId": "c-1", "seq": 1, "expiresAt": 4102444800000, "action": "type_text", "args": { "text": "hello" } }

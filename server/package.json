@@ -1,0 +1,12 @@
+{
+  "name": "botboard-server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.ts",
+    "smoke": "node smoke.ts"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

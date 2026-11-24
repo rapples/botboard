@@ -1,0 +1,15 @@
+{
+  "$comment": "Source of truth is server/server.ts validate(); keep in sync. Leases are not implemented yet.",
+  "title": "Command envelope v1 (POST /api/v1/devices/{id}/commands)",
+  "type": "object",
+  "required": ["v", "commandId", "seq", "expiresAt", "action"],
+  "properties": {
+    "v": { "const": 1 },
+    "commandId": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "seq": { "type": "integer", "description": "must be greater than the last accepted seq for the device" },
+    "expiresAt": { "type": "integer", "description": "epoch ms; rejected if already past" },
+    "action": { "enum": ["press_key", "type_text", "move_mouse", "click_mouse", "scroll_mouse", "release_all"] },
+    "args": { "type": "object", "description": "type_text: { text } US-ASCII printable, max 256 chars" }
+  },
+  "additionalProperties": false
+}
