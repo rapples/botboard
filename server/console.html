@@ -46,6 +46,11 @@
       <span class="light"><span id="serialDot" class="dot"></span><span id="serialState">Not connected</span></span>
     </div>
     <div class="row">
+      <button id="armBtn">Arm</button>
+      <button id="disarmBtn">Disarm</button>
+      <span>(board must be connected above; this is the only way to arm it)</span>
+    </div>
+    <div class="row">
       <select id="ssidList" aria-label="Network"><option value="">Scan for networks&hellip;</option></select>
       <button id="scan">Scan</button>
     </div>
@@ -66,7 +71,10 @@
       <input id="text" placeholder="Text to type (US-ASCII)" aria-label="Text to type" maxlength="256">
       <button>Type</button>
     </form>
-    <div class="row"><button class="danger" id="release">Release all</button></div>
+    <div class="row">
+      <button class="danger" id="release">Release all</button>
+      <button id="openNotepad">Open Notepad (Win+R)</button>
+    </div>
   </section>
   <section>
     <h2>Log</h2>
@@ -110,6 +118,7 @@ $('token').addEventListener('change', () => { try { sessionStorage.setItem('bb-t
 $('dev').addEventListener('change', refresh);
 $('typeForm').addEventListener('submit', (e) => { e.preventDefault(); if ($('text').value) { send('type_text', { text: $('text').value }); $('text').value = ''; } });
 $('release').addEventListener('click', () => send('release_all'));
+$('openNotepad').addEventListener('click', () => send('open_notepad'));
 setInterval(refresh, 2000); refresh();
 
 // ---- USB setup: the board scans Wi-Fi and the password goes to the board only, never to the server ----
@@ -159,6 +168,9 @@ $('serialConnect').addEventListener('click', async () => {
   } catch (e) { await closeSerial(); light('serialDot', 'serialState', false, 'Connect failed'); log('serial connect failed: ' + e.message); }
 });
 $('scan').addEventListener('click', () => writer && serialWrite({ cmd: 'scan' }));
+// Bench letters, not JSON: the one way to arm/disarm is a physical-adjacent action over this USB link.
+$('armBtn').addEventListener('click', async () => { if (writer) { await writer.write(new TextEncoder().encode('a')); refresh(); } });
+$('disarmBtn').addEventListener('click', async () => { if (writer) { await writer.write(new TextEncoder().encode('d')); refresh(); } });
 $('wifiConnect').addEventListener('click', () => {
   const ssid = $('ssidList').value || prompt('Hidden network name:');
   if (writer && ssid) serialWrite({ cmd: 'wifi', ssid, pass: $('wifiPass').value });

@@ -222,6 +222,7 @@ static void run_command(cJSON *c) {
     if (!armed && strcmp(action, "release_all") != 0) { ws_send_ack(commandId, "rejected"); return; }
 
     if (!strcmp(action, "release_all")) { release_all(); ws_send_ack(commandId, "hid_sent"); return; }
+    if (!strcmp(action, "open_notepad")) { open_notepad(); ws_send_ack(commandId, "hid_sent"); return; }
     if (!strcmp(action, "type_text")) {
         const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(args, "text"));
         bool ok = text != NULL;

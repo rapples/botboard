@@ -7,7 +7,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 const OWNER = process.env.OWNER_TOKEN ?? 'dev-owner';
 const DEVICE = process.env.DEVICE_TOKEN ?? 'dev-device';
 const PORT = Number(process.env.PORT ?? 8080);
-const ACTIONS = new Set(['press_key', 'type_text', 'move_mouse', 'click_mouse', 'scroll_mouse', 'release_all']);
+const ACTIONS = new Set(['press_key', 'type_text', 'move_mouse', 'click_mouse', 'scroll_mouse', 'release_all', 'open_notepad']);
 const MAX_BODY = 8192;
 const ACK_TIMEOUT_MS = 3000;
 
