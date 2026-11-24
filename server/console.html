@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Botboard Console</title>
+<style>
+  :root { --bg:#f6f7f9; --fg:#14181f; --card:#fff; --line:#d5d9e0; --accent:#1d5fd1; --bad:#b3261e; --ok:#1a7f37; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#12151a; --fg:#e6e9ee; --card:#1b2028; --line:#2d3440; --accent:#6ea0ff; --bad:#ff8a80; --ok:#5fd07f; } }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:16px; background:var(--bg); color:var(--fg); font:16px/1.4 system-ui, sans-serif; }
+  main { max-width:560px; margin:0 auto; display:grid; gap:12px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; display:grid; gap:10px; }
+  h1 { font-size:20px; margin:0 0 4px; } h2 { font-size:14px; margin:0; text-transform:uppercase; letter-spacing:.05em; opacity:.7; }
+  label { display:grid; gap:4px; font-size:14px; }
+  input { font:inherit; padding:9px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--fg); width:100%; }
+  button { font:inherit; padding:10px 14px; border:1px solid var(--accent); background:var(--accent); color:#fff; border-radius:8px; cursor:pointer; }
+  button.danger { background:var(--bad); border-color:var(--bad); color:#fff; }
+  button:focus-visible, input:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; } .row > input { flex:1 1 200px; width:auto; }
+  .state { display:flex; gap:16px; flex-wrap:wrap; font-weight:600; }
+  .ok { color:var(--ok); } .no { color:var(--bad); }
+  #log { font:13px/1.4 ui-monospace, monospace; max-height:220px; overflow:auto; margin:0; white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Botboard Console</h1>
+  <section>
+    <h2>Connection</h2>
+    <label>Owner token <input id="token" type="password" autocomplete="off" placeholder="paste owner token"></label>
+    <label>Device ID <input id="dev" value="sim-1"></label>
+    <div class="state" aria-live="polite">
+      <span id="conn" class="no">Device: unknown</span>
+      <span id="arm" class="no">Input: unknown</span>
+    </div>
+  </section>
+  <section>
+    <h2>Send input</h2>
+    <form class="row" id="typeForm">
+      <input id="text" placeholder="Text to type (US-ASCII)" aria-label="Text to type" maxlength="256">
+      <button>Type</button>
+    </form>
+    <div class="row"><button class="danger" id="release">Release all</button></div>
+  </section>
+  <section>
+    <h2>Log</h2>
+    <pre id="log" aria-live="polite"></pre>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+try { $('token').value = sessionStorage.getItem('bb-token') || ''; } catch {}
+const devPath = () => `/api/v1/devices/${encodeURIComponent($('dev').value.trim() || 'sim-1')}/`;
+
+async function api(path, body) {
+  const res = await fetch(devPath() + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { authorization: 'Bearer ' + $('token').value.trim(), ...(body && { 'content-type': 'application/json' }) },
+    body: body && JSON.stringify(body),
+  });
+  return { status: res.status, text: await res.text() };
+}
+const log = (s) => { $('log').textContent = `${new Date().toLocaleTimeString()}  ${s}\n` + $('log').textContent; };
+
+async function refresh() {
+  if (!$('token').value.trim()) return;
+  try {
+    const r = await api('status');
+    if (r.status !== 200) { $('conn').textContent = `Device: error ${r.status}`; $('conn').className = 'no'; return; }
+    const s = JSON.parse(r.text);
+    $('conn').textContent = 'Device: ' + (s.connected ? 'online' : 'offline'); $('conn').className = s.connected ? 'ok' : 'no';
+    $('arm').textContent = 'Input: ' + (s.armed ? 'ARMED' : 'disarmed'); $('arm').className = s.armed ? 'ok' : 'no';
+  } catch { $('conn').textContent = 'Device: unreachable'; $('conn').className = 'no'; }
+}
+const send = async (action, args) => {
+  const r = await api('commands', { v: 1, commandId: crypto.randomUUID(), seq: Date.now(), expiresAt: Date.now() + 5000, action, args });
+  log(`${action} -> ${r.status} ${r.text}`); refresh();
+};
+$('token').addEventListener('change', () => { try { sessionStorage.setItem('bb-token', $('token').value.trim()); } catch {} refresh(); });
+$('dev').addEventListener('change', refresh);
+$('typeForm').addEventListener('submit', (e) => { e.preventDefault(); if ($('text').value) { send('type_text', { text: $('text').value }); $('text').value = ''; } });
+$('release').addEventListener('click', () => send('release_all'));
+setInterval(refresh, 2000); refresh();
+</script>
+</body>
+</html>

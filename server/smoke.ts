@@ -18,6 +18,8 @@ const cmd = (action: string, args?: object) => ({ v: 1, commandId: `c${++seq}`, 
 try {
   assert.deepEqual(await (await call('/status')).json(), { connected: true, armed: false, lastSeq: 0 });
   assert.equal((await call('/status', undefined, 'wrong')).status, 401);
+  const page = await fetch('http://127.0.0.1:8099/');
+  assert.ok(page.status === 200 && (await page.text()).includes('Botboard Console'), 'console page must load');
   assert.equal((await call('/commands', cmd('type_text', { text: 'hi' }))).status, 409, 'disarmed must reject');
   sim.stdin!.write('a'); await sleep(300);
   const ok = await call('/commands', cmd('type_text', { text: 'hi' }));

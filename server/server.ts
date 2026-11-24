@@ -1,6 +1,7 @@
 // Dev server: REST command path + device WebSocket. Local-only (binds 127.0.0.1, plain ws).
 // shortcut: static dev tokens, no leases, no TLS/mTLS, in-memory state; replace with OIDC + per-device mTLS + leases before leaving localhost.
 import http from 'node:http';
+import { readFileSync } from 'node:fs';
 import { WebSocketServer, WebSocket } from 'ws';
 
 const OWNER = process.env.OWNER_TOKEN ?? 'dev-owner';
@@ -39,8 +40,12 @@ const readBody = (req: http.IncomingMessage) =>
     req.on('error', reject);
   });
 
+const consoleHtml = readFileSync(new URL('./console.html', import.meta.url));
+
 const server = http.createServer(async (req, res) => {
-  const m = req.url?.match(/^\/api\/v1\/devices\/([\w-]{1,64})\/(status|commands)$/);
+  if (req.url === '/' && req.method === 'GET') // public page; holds no secrets, the API behind it needs the token
+    return void res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'", 'x-content-type-options': 'nosniff' }).end(consoleHtml);
+  const m =req.url?.match(/^\/api\/v1\/devices\/([\w-]{1,64})\/(status|commands)$/);
   if (!m) return send(res, 404, { error: 'not found' });
   if (req.headers.authorization !== `Bearer ${OWNER}`) return send(res, 401, { error: 'unauthorized' });
   const [, id, route] = m;
