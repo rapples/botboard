@@ -20,7 +20,9 @@ ws.onmessage = (e) => {
   console.log(`${ok ? 'HID' : 'REJECT'} ${c.action}${c.action === 'type_text' ? ` (${c.args.text.length} chars)` : ''}`);
   ws.send(JSON.stringify({ type: 'ack', commandId: c.commandId, state: ok ? 'hid_sent' : 'rejected' }));
 };
-ws.onclose = () => { console.log('closed'); process.exit(1); };
+// Cloudflare drops idle WebSockets after ~100 s; any frame counts, the server ignores unknown types.
+setInterval(() => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: 'ping' })), 30_000);
+ws.onclose =() => { console.log('closed'); process.exit(1); };
 ws.onerror = () => { console.log('connect failed'); process.exit(1); };
 
 process.stdin.on('data', (d) => { for (const ch of String(d)) { if (ch === 'a') setArmed(true); if (ch === 'd') setArmed(false); } });

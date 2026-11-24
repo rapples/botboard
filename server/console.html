@@ -18,8 +18,11 @@
   button.danger { background:var(--bad); border-color:var(--bad); color:#fff; }
   button:focus-visible, input:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
   .row { display:flex; gap:8px; flex-wrap:wrap; } .row > input { flex:1 1 200px; width:auto; }
-  .state { display:flex; gap:16px; flex-wrap:wrap; font-weight:600; }
+  .state { display:flex; gap:16px; flex-wrap:wrap; font-weight:600; align-items:center; }
   .ok { color:var(--ok); } .no { color:var(--bad); }
+  .dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:#8a8f99; margin-right:6px; flex:none; }
+  .dot.ok { background:var(--ok); } .dot.no { background:var(--bad); }
+  .light { display:inline-flex; align-items:center; }
   #log { font:13px/1.4 ui-monospace, monospace; max-height:220px; overflow:auto; margin:0; white-space:pre-wrap; }
 </style>
 </head>
@@ -31,8 +34,30 @@
     <label>Owner token <input id="token" type="password" autocomplete="off" placeholder="paste owner token"></label>
     <label>Device ID <input id="dev" value="sim-1"></label>
     <div class="state" aria-live="polite">
-      <span id="conn" class="no">Device: unknown</span>
-      <span id="arm" class="no">Input: unknown</span>
+      <span class="light"><span id="authDot" class="dot"></span><span id="auth">Owner token: not entered</span></span>
+      <span class="light"><span id="connDot" class="dot"></span><span id="conn">Device: unknown</span></span>
+      <span class="light"><span id="armDot" class="dot"></span><span id="arm">Input: unknown</span></span>
+    </div>
+  </section>
+  <section>
+    <h2>Setup (USB, Chrome/Edge only)</h2>
+    <div class="row">
+      <button id="serialConnect">Connect to board</button>
+      <span class="light"><span id="serialDot" class="dot"></span><span id="serialState">Not connected</span></span>
+    </div>
+    <div class="row">
+      <select id="ssidList" aria-label="Network"><option value="">Scan for networks&hellip;</option></select>
+      <button id="scan">Scan</button>
+    </div>
+    <div class="row">
+      <input id="wifiPass" type="password" autocomplete="off" placeholder="Wi-Fi password (or type SSID above manually)">
+      <button id="wifiConnect">Connect Wi-Fi</button>
+    </div>
+    <label>Device token (from the server operator, not the owner token above)
+      <input id="deviceToken" type="password" autocomplete="off" placeholder="paste this board's device token"></label>
+    <div class="row">
+      <button id="sendToken">Send token to board</button>
+      <span class="light"><span id="tokenDot" class="dot"></span><span id="tokenState">Not sent</span></span>
     </div>
   </section>
   <section>
@@ -63,15 +88,19 @@ async function api(path, body) {
 }
 const log = (s) => { $('log').textContent = `${new Date().toLocaleTimeString()}  ${s}\n` + $('log').textContent; };
 
+const light = (dotId, textId, ok, text) => { $(dotId).className = 'dot' + (ok === null ? '' : ok ? ' ok' : ' no'); $(textId).textContent = text; };
+
 async function refresh() {
-  if (!$('token').value.trim()) return;
+  if (!$('token').value.trim()) { light('authDot', 'auth', null, 'Owner token: not entered'); light('connDot', 'conn', null, 'Device: —'); light('armDot', 'arm', null, 'Input: —'); return; }
   try {
     const r = await api('status');
-    if (r.status !== 200) { $('conn').textContent = `Device: error ${r.status}`; $('conn').className = 'no'; return; }
+    if (r.status === 401) { light('authDot', 'auth', false, 'Owner token: wrong'); light('connDot', 'conn', null, 'Device: —'); light('armDot', 'arm', null, 'Input: —'); return; }
+    light('authDot', 'auth', true, 'Owner token: OK');
+    if (r.status !== 200) { light('connDot', 'conn', false, `Device: error ${r.status}`); light('armDot', 'arm', null, 'Input: —'); return; }
     const s = JSON.parse(r.text);
-    $('conn').textContent = 'Device: ' + (s.connected ? 'online' : 'offline'); $('conn').className = s.connected ? 'ok' : 'no';
-    $('arm').textContent = 'Input: ' + (s.armed ? 'ARMED' : 'disarmed'); $('arm').className = s.armed ? 'ok' : 'no';
-  } catch { $('conn').textContent = 'Device: unreachable'; $('conn').className = 'no'; }
+    light('connDot', 'conn', s.connected, 'Device: ' + (s.connected ? 'online' : 'offline, check the Device ID above'));
+    light('armDot', 'arm', s.armed, 'Input: ' + (s.armed ? 'ARMED' : 'disarmed'));
+  } catch { light('authDot', 'auth', null, 'Owner token: unknown'); light('connDot', 'conn', false, 'Device: server unreachable'); light('armDot', 'arm', null, 'Input: —'); }
 }
 const send = async (action, args) => {
   const r = await api('commands', { v: 1, commandId: crypto.randomUUID(), seq: Date.now(), expiresAt: Date.now() + 5000, action, args });
@@ -82,6 +111,64 @@ $('dev').addEventListener('change', refresh);
 $('typeForm').addEventListener('submit', (e) => { e.preventDefault(); if ($('text').value) { send('type_text', { text: $('text').value }); $('text').value = ''; } });
 $('release').addEventListener('click', () => send('release_all'));
 setInterval(refresh, 2000); refresh();
+
+// ---- USB setup: the board scans Wi-Fi and the password goes to the board only, never to the server ----
+let port, writer, lineBuf = '';
+async function serialWrite(obj) { await writer.write(new TextEncoder().encode(JSON.stringify(obj) + '\n')); }
+function serialHandle(line) {
+  let m; try { m = JSON.parse(line); } catch { return; }
+  if (m.err) { log('board: ' + m.err); if (pendingTokenSend) light('tokenDot', 'tokenState', false, 'Rejected: ' + m.err); }
+  else if (m.wifi) log('board wifi: ' + m.wifi + (m.ip ? ' ' + m.ip : ''));
+  else if (m.scan) {
+    const sel = $('ssidList'); sel.innerHTML = '<option value="">Pick a network&hellip;</option>';
+    for (const n of m.scan.sort((a, b) => b.r - a.r)) {
+      const o = document.createElement('option'); o.value = n.s; o.textContent = `${n.s} (${n.r} dBm)`; sel.appendChild(o);
+    }
+  } else if (m.ok) { log('board: ' + m.ok + ' saved'); if (m.ok === 'token') { light('tokenDot', 'tokenState', true, 'Saved on board'); pendingTokenSend = false; } }
+}
+let pendingTokenSend = false;
+async function closeSerial() {
+  try { writer && await writer.close(); } catch {}
+  try { port && await port.close(); } catch {}
+  port = writer = null;
+  light('serialDot', 'serialState', false, 'Not connected');
+}
+async function serialReadLoop() {
+  const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader();
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      lineBuf += value;
+      let i;
+      while ((i = lineBuf.indexOf('\n')) >= 0) { const line = lineBuf.slice(0, i).trim(); lineBuf = lineBuf.slice(i + 1); if (line) serialHandle(line); }
+    }
+  } catch (e) { log('serial read ended: ' + e.message); }
+  await closeSerial(); // so "Connect to board" can be retried without a page reload
+}
+$('serialConnect').addEventListener('click', async () => {
+  if (!navigator.serial) { log('This browser has no Web Serial support; use Chrome or Edge.'); return; }
+  if (port) await closeSerial(); // clear any stale handle from a previous failed/ended session first
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    writer = port.writable.getWriter();
+    light('serialDot', 'serialState', true, 'Connected');
+    serialReadLoop();
+    await serialWrite({ cmd: 'info' });
+  } catch (e) { await closeSerial(); light('serialDot', 'serialState', false, 'Connect failed'); log('serial connect failed: ' + e.message); }
+});
+$('scan').addEventListener('click', () => writer && serialWrite({ cmd: 'scan' }));
+$('wifiConnect').addEventListener('click', () => {
+  const ssid = $('ssidList').value || prompt('Hidden network name:');
+  if (writer && ssid) serialWrite({ cmd: 'wifi', ssid, pass: $('wifiPass').value });
+});
+$('sendToken').addEventListener('click', () => {
+  if (writer && $('deviceToken').value.trim()) {
+    pendingTokenSend = true; light('tokenDot', 'tokenState', null, 'Sending…');
+    serialWrite({ cmd: 'token', value: $('deviceToken').value.trim() }); $('deviceToken').value = '';
+  }
+});
 </script>
 </body>
 </html>

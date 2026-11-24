@@ -80,7 +80,10 @@ wss.on('connection', (ws) => {
     let msg: any;
     try { msg = JSON.parse(raw.toString()); } catch { return ws.close(1003); }
     if (!id) { // first message must be hello with the device token
-      if (msg.type !== 'hello' || msg.token !== DEVICE || !/^[\w-]{1,64}$/.test(msg.deviceId ?? '')) return ws.close(1008);
+      if (msg.type !== 'hello' || msg.token !== DEVICE || !/^[\w-]{1,64}$/.test(msg.deviceId ?? '')) {
+        audit({ device: msg.deviceId ?? '(none)', event: 'hello_rejected', reason: msg.type !== 'hello' ? 'bad_type' : msg.token !== DEVICE ? 'bad_token' : 'bad_id' });
+        return ws.close(1008);
+      }
       id = msg.deviceId;
       devices.get(id!)?.ws.close(1000); // newer connection wins
       devices.set(id!, { ws, armed: false, lastSeq: 0, pending: new Map() }); // always start disarmed
