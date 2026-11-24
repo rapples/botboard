@@ -32,12 +32,13 @@
   <section>
     <h2>Connection</h2>
     <label>Owner token <input id="token" type="password" autocomplete="off" placeholder="paste owner token"></label>
-    <label>Device ID <input id="dev" value="sim-1"></label>
+    <label>Device ID <input id="dev" value="board-1cdbd44580f0"></label>
     <div class="state" aria-live="polite">
       <span class="light"><span id="authDot" class="dot"></span><span id="auth">Owner token: not entered</span></span>
       <span class="light"><span id="connDot" class="dot"></span><span id="conn">Device: unknown</span></span>
       <span class="light"><span id="armDot" class="dot"></span><span id="arm">Input: unknown</span></span>
     </div>
+    <div id="link" style="font-size:14px;opacity:.75"></div>
   </section>
   <section>
     <h2>Setup (USB, Chrome/Edge only)</h2>
@@ -68,13 +69,22 @@
   <section>
     <h2>Send input</h2>
     <form class="row" id="typeForm">
-      <input id="text" placeholder="Text to type (US-ASCII)" aria-label="Text to type" maxlength="256">
+      <input id="text" placeholder="Text to type (US-ASCII)" aria-label="Text to type" maxlength="4000">
       <button>Type</button>
     </form>
     <div class="row">
       <button class="danger" id="release">Release all</button>
       <button id="openNotepad">Open Notepad (Win+R)</button>
     </div>
+    <form class="row" id="runForm">
+      <input id="runText" placeholder="Win+R, type this, Enter" aria-label="Text to run" maxlength="4000">
+      <button>Run (Win+R)</button>
+    </form>
+    <form class="row" id="speedForm">
+      <label>Typing speed (ms/char, 5-200, default 40; resets on reboot)
+        <input id="speedMs" type="number" min="5" max="200" value="40"></label>
+      <button>Set speed</button>
+    </form>
   </section>
   <section>
     <h2>Log</h2>
@@ -84,6 +94,7 @@
 <script>
 const $ = (id) => document.getElementById(id);
 try { $('token').value = sessionStorage.getItem('bb-token') || ''; } catch {}
+try { const d = localStorage.getItem('bb-dev'); if (d) $('dev').value = d; } catch {} // remember across reloads, unlike the secret token
 const devPath = () => `/api/v1/devices/${encodeURIComponent($('dev').value.trim() || 'sim-1')}/`;
 
 async function api(path, body) {
@@ -108,6 +119,8 @@ async function refresh() {
     const s = JSON.parse(r.text);
     light('connDot', 'conn', s.connected, 'Device: ' + (s.connected ? 'online' : 'offline, check the Device ID above'));
     light('armDot', 'arm', s.armed, 'Input: ' + (s.armed ? 'ARMED' : 'disarmed'));
+    $('link').textContent = s.connected && s.link === 'wifi' ? `Link: Wi-Fi · ${s.ssid ?? '?'} (${s.rssi ?? '?'} dBm)`
+      : s.connected ? 'Link: unknown' : '';
   } catch { light('authDot', 'auth', null, 'Owner token: unknown'); light('connDot', 'conn', false, 'Device: server unreachable'); light('armDot', 'arm', null, 'Input: —'); }
 }
 const send = async (action, args) => {
@@ -115,10 +128,12 @@ const send = async (action, args) => {
   log(`${action} -> ${r.status} ${r.text}`); refresh();
 };
 $('token').addEventListener('change', () => { try { sessionStorage.setItem('bb-token', $('token').value.trim()); } catch {} refresh(); });
-$('dev').addEventListener('change', refresh);
+$('dev').addEventListener('change', () => { try { localStorage.setItem('bb-dev', $('dev').value.trim()); } catch {} refresh(); });
 $('typeForm').addEventListener('submit', (e) => { e.preventDefault(); if ($('text').value) { send('type_text', { text: $('text').value }); $('text').value = ''; } });
 $('release').addEventListener('click', () => send('release_all'));
 $('openNotepad').addEventListener('click', () => send('open_notepad'));
+$('runForm').addEventListener('submit', (e) => { e.preventDefault(); if ($('runText').value) { send('run', { text: $('runText').value }); $('runText').value = ''; } });
+$('speedForm').addEventListener('submit', (e) => { e.preventDefault(); send('set_speed', { ms: Number($('speedMs').value) }); });
 setInterval(refresh, 2000); refresh();
 
 // ---- USB setup: the board scans Wi-Fi and the password goes to the board only, never to the server ----

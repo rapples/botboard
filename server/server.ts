@@ -7,11 +7,11 @@ import { WebSocketServer, WebSocket } from 'ws';
 const OWNER = process.env.OWNER_TOKEN ?? 'dev-owner';
 const DEVICE = process.env.DEVICE_TOKEN ?? 'dev-device';
 const PORT = Number(process.env.PORT ?? 8080);
-const ACTIONS = new Set(['press_key', 'type_text', 'move_mouse', 'click_mouse', 'scroll_mouse', 'release_all', 'open_notepad']);
-const MAX_BODY = 8192;
-const ACK_TIMEOUT_MS = 3000;
+const ACTIONS = new Set(['press_key', 'type_text', 'move_mouse', 'click_mouse', 'scroll_mouse', 'release_all', 'open_notepad', 'run', 'set_speed']);
+const MAX_BODY = 16384; // headroom for a 4000-char text field JSON-escaped worst case (e.g. all quotes)
+const ACK_TIMEOUT_MS = 20000; // the board types at ~80ms/char; covers a few hundred characters
 
-type Dev = { ws: WebSocket; armed: boolean; lastSeq: number; pending: Map<string, (state: string) => void> };
+type Dev = { ws: WebSocket; armed: boolean; lastSeq: number; pending: Map<string, (state: string) => void>; link?: string; ssid?: string; rssi?: number };
 const devices = new Map<string, Dev>();
 
 const audit = (o: object) => console.log(JSON.stringify({ t: new Date().toISOString(), ...o })); // never log args/text
@@ -23,8 +23,10 @@ function validate(b: any): string | null {
   if (!Number.isInteger(b.seq)) return 'bad seq';
   if (!Number.isInteger(b.expiresAt) || b.expiresAt <= Date.now()) return 'expired or bad expiresAt';
   if (!ACTIONS.has(b.action)) return 'unknown action';
-  if (b.action === 'type_text' && !(typeof b.args?.text === 'string' && b.args.text.length <= 256 && /^[\x20-\x7e]*$/.test(b.args.text)))
-    return 'type_text needs printable US-ASCII text, max 256 chars';
+  if ((b.action === 'type_text' || b.action === 'run') && !(typeof b.args?.text === 'string' && b.args.text.length <= 4000 && /^[\x20-\x7e]*$/.test(b.args.text)))
+    return `${b.action} needs printable US-ASCII text, max 4000 chars`;
+  if (b.action === 'set_speed' && !(typeof b.args?.ms === 'number' && b.args.ms >= 5 && b.args.ms <= 200))
+    return 'set_speed needs args.ms between 5 and 200';
   return null;
 }
 
@@ -52,7 +54,8 @@ const server = http.createServer(async (req, res) => {
   const dev = devices.get(id);
 
   if (route === 'status' && req.method === 'GET')
-    return send(res, 200, { connected: !!dev, armed: dev?.armed ?? false, lastSeq: dev?.lastSeq ?? 0 });
+    return send(res, 200, { connected: !!dev, armed: dev?.armed ?? false, lastSeq: dev?.lastSeq ?? 0,
+      link: dev?.link ?? null, ssid: dev?.ssid ?? null, rssi: dev?.rssi ?? null });
   if (route !== 'commands' || req.method !== 'POST') return send(res, 405, { error: 'method not allowed' });
 
   let cmd: any;
@@ -91,7 +94,13 @@ wss.on('connection', (ws) => {
     }
     const dev = devices.get(id);
     if (!dev || dev.ws !== ws) return;
-    if (msg.type === 'state') { dev.armed = msg.armed === true; audit({ device: id, event: 'armed', armed: dev.armed }); }
+    if (msg.type === 'state') {
+      dev.armed = msg.armed === true;
+      if (typeof msg.link === 'string') dev.link = msg.link;
+      if (typeof msg.ssid === 'string') dev.ssid = msg.ssid;
+      if (typeof msg.rssi === 'number') dev.rssi = msg.rssi;
+      audit({ device: id, event: 'armed', armed: dev.armed });
+    }
     if (msg.type === 'ack') dev.pending.get(msg.commandId)?.(msg.state === 'hid_sent' ? 'hid_sent' : 'rejected');
   });
   ws.on('close', () => {

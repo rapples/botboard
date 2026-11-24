@@ -119,23 +119,39 @@ static bool named_to_hid(const char *name, uint8_t *key) {
 }
 static int8_t clamp_i8(double v) { return v < -127 ? -127 : v > 127 ? 127 : (int8_t)v; }
 
-static void tap(uint8_t mod, uint8_t key) {
+// Bounded wait for a HID host: no native cable (or no real computer on the other end) must never
+// hang this task forever, since that would also stall processing of every later cloud command.
+#define HID_READY_TIMEOUT_MS 300
+#define TAP_DELAY_MIN_MS 5
+#define TAP_DELAY_MAX_MS 200
+#define TAP_DELAY_DEFAULT_MS 40 // conservative default; verified reliable on real hardware
+static int tap_delay_ms = TAP_DELAY_DEFAULT_MS; // adjustable at runtime via the set_speed action; resets on reboot
+
+static bool tap(uint8_t mod, uint8_t key) {
     uint8_t k[6] = {key};
-    while (!tud_hid_n_ready(0)) vTaskDelay(1);
+    for (int waited = 0; !tud_hid_n_ready(0); waited++) {
+        if (waited >= HID_READY_TIMEOUT_MS) return false;
+        vTaskDelay(1);
+    }
     tud_hid_n_keyboard_report(0, 0, mod, k);
-    vTaskDelay(pdMS_TO_TICKS(40));
+    vTaskDelay(pdMS_TO_TICKS(tap_delay_ms));
     release_all();
-    vTaskDelay(pdMS_TO_TICKS(40));
+    vTaskDelay(pdMS_TO_TICKS(tap_delay_ms));
+    return true;
 }
 
-// Win+R, wait for the Run box, type "notepad", Enter
-static void open_notepad(void) {
-    static const uint8_t word[] = {HID_KEY_N, HID_KEY_O, HID_KEY_T, HID_KEY_E, HID_KEY_P, HID_KEY_A, HID_KEY_D};
-    tap(KEYBOARD_MODIFIER_LEFTGUI, HID_KEY_R);
+// Win+R, wait for the Run box, type US-ASCII text, Enter. Returns false (and stops) if no HID
+// host ever showed up, rather than hanging mid-sequence.
+static bool win_run(const char *text) {
+    if (!text || !tap(KEYBOARD_MODIFIER_LEFTGUI, HID_KEY_R)) return false;
     vTaskDelay(pdMS_TO_TICKS(500));
-    for (size_t i = 0; i < sizeof(word); i++) tap(0, word[i]);
-    tap(0, HID_KEY_ENTER);
+    for (const char *p = text; *p; p++) {
+        uint8_t key, shift;
+        if (ascii_to_hid(*p, &key, &shift) && !tap(shift ? KEYBOARD_MODIFIER_LEFTSHIFT : 0, key)) return false;
+    }
+    return tap(0, HID_KEY_ENTER);
 }
+static bool open_notepad(void) { return win_run("notepad"); }
 
 // ---------- JSON output ----------
 static void emit(cJSON *o) {
@@ -197,6 +213,12 @@ static void ws_send_state(void) {
     cJSON *o = cJSON_CreateObject();
     cJSON_AddStringToObject(o, "type", "state");
     cJSON_AddBoolToObject(o, "armed", armed);
+    cJSON_AddStringToObject(o, "link", "wifi"); // the only link this board has; future-proofs the field
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+        cJSON_AddStringToObject(o, "ssid", (char *)ap.ssid);
+        cJSON_AddNumberToObject(o, "rssi", ap.rssi);
+    }
     ws_send_json(o);
 }
 static void set_armed(bool v) {
@@ -219,23 +241,35 @@ static void run_command(cJSON *c) {
     const char *action = cJSON_GetStringValue(cJSON_GetObjectItem(c, "action"));
     cJSON *args = cJSON_GetObjectItem(c, "args");
     if (!commandId || !action) return;
+    if (!strcmp(action, "set_speed")) { // a config knob, not an input action: allowed regardless of armed state
+        double ms = cJSON_GetNumberValue(cJSON_GetObjectItem(args, "ms"));
+        bool ok = ms >= TAP_DELAY_MIN_MS && ms <= TAP_DELAY_MAX_MS;
+        if (ok) tap_delay_ms = (int)ms;
+        ws_send_ack(commandId, ok ? "hid_sent" : "rejected");
+        return;
+    }
     if (!armed && strcmp(action, "release_all") != 0) { ws_send_ack(commandId, "rejected"); return; }
 
     if (!strcmp(action, "release_all")) { release_all(); ws_send_ack(commandId, "hid_sent"); return; }
-    if (!strcmp(action, "open_notepad")) { open_notepad(); ws_send_ack(commandId, "hid_sent"); return; }
+    if (!strcmp(action, "open_notepad")) { ws_send_ack(commandId, open_notepad() ? "hid_sent" : "rejected"); return; }
+    if (!strcmp(action, "run")) {
+        const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(args, "text"));
+        ws_send_ack(commandId, win_run(text) ? "hid_sent" : "rejected");
+        return;
+    }
     if (!strcmp(action, "type_text")) {
         const char *text = cJSON_GetStringValue(cJSON_GetObjectItem(args, "text"));
         bool ok = text != NULL;
         for (const char *p = text; ok && *p; p++) {
             uint8_t key, shift;
-            if (ascii_to_hid(*p, &key, &shift)) tap(shift ? KEYBOARD_MODIFIER_LEFTSHIFT : 0, key);
+            if (ascii_to_hid(*p, &key, &shift) && !tap(shift ? KEYBOARD_MODIFIER_LEFTSHIFT : 0, key)) ok = false; // no HID host: stop, don't hang
         }
         ws_send_ack(commandId, ok ? "hid_sent" : "rejected");
     } else if (!strcmp(action, "press_key")) {
         const char *keyName = cJSON_GetStringValue(cJSON_GetObjectItem(args, "key"));
         uint8_t key, shift = 0;
         bool ok = keyName && (named_to_hid(keyName, &key) || (strlen(keyName) == 1 && ascii_to_hid(keyName[0], &key, &shift)));
-        if (ok) tap(shift ? KEYBOARD_MODIFIER_LEFTSHIFT : 0, key);
+        if (ok) ok = tap(shift ? KEYBOARD_MODIFIER_LEFTSHIFT : 0, key);
         ws_send_ack(commandId, ok ? "hid_sent" : "rejected");
     } else if (!strcmp(action, "move_mouse")) {
         int8_t dx = clamp_i8(cJSON_GetNumberValue(cJSON_GetObjectItem(args, "dx")));
@@ -304,6 +338,7 @@ static void ws_connect(void) {
         .crt_bundle_attach = esp_crt_bundle_attach, // verify the public CA chain, like any HTTPS client
         .disable_auto_reconnect = true, // we drive reconnection ourselves, with bounded backoff and logging
         .network_timeout_ms = 10000,
+        .buffer_size = 16384, // a 4000-char text field, JSON-escaped worst case, plus envelope overhead
     };
     ws_client = esp_websocket_client_init(&cfg);
     esp_websocket_register_events(ws_client, WEBSOCKET_EVENT_ANY, ws_event, NULL);

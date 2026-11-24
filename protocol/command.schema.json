@@ -8,8 +8,8 @@
     "commandId": { "type": "string", "minLength": 1, "maxLength": 64 },
     "seq": { "type": "integer", "description": "must be greater than the last accepted seq for the device" },
     "expiresAt": { "type": "integer", "description": "epoch ms; rejected if already past" },
-    "action": { "enum": ["press_key", "type_text", "move_mouse", "click_mouse", "scroll_mouse", "release_all", "open_notepad"] },
-    "args": { "type": "object", "description": "type_text: { text } US-ASCII printable, max 256 chars" }
+    "action": { "enum": ["press_key", "type_text", "move_mouse", "click_mouse", "scroll_mouse", "release_all", "open_notepad", "run", "set_speed"] },
+    "args": { "type": "object", "description": "type_text/run: { text } US-ASCII printable, max 4000 chars. run does Win+R, types text, Enter. set_speed: { ms } 5-200, per-character hold/gap delay (default 40ms on every boot; not persisted). Long text at a slow speed may outlast the server's ack wait (HTTP shows outcome_unknown) even though it keeps typing and finishes." }
   },
   "additionalProperties": false
 }
