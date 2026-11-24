@@ -95,4 +95,10 @@ wss.on('connection', (ws) => {
   });
 });
 
-server.listen(PORT, '127.0.0.1', () => console.log(`server on http://127.0.0.1:${PORT} (ws /device)`));
+// HOST defaults to localhost; any other bind (behind a TLS proxy) must not use the public dev tokens.
+const HOST = process.env.HOST ?? '127.0.0.1';
+if (HOST !== '127.0.0.1' && (OWNER === 'dev-owner' || DEVICE === 'dev-device' || OWNER.length < 24 || DEVICE.length < 24)) {
+  console.error('refusing to start: set OWNER_TOKEN and DEVICE_TOKEN to random values of 24+ chars when HOST is not 127.0.0.1');
+  process.exit(1);
+}
+server.listen(PORT, HOST, () => console.log(`server on http://${HOST}:${PORT} (ws /device)`));

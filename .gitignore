@@ -5,3 +5,4 @@ firmware/sdkconfig.old
 firmware/dependencies.lock
 backups/
 node_modules/
+.botboard-owner-token
