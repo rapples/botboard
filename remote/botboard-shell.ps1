@@ -220,12 +220,16 @@ function Main {
             
             # Skip non-JSON lines
             if ($line[0] -ne '{') { continue }
-            
-            # Minimal JSON parse for shell_exec
-            if ($line -match '"type"\s*:\s*"shell_exec"') {
-                # Extract commandId and cmd using regex (avoiding ConvertFrom-Json for reliability)
-                $cmdId = if ($line -match '"commandId"\s*:\s*"([^"]+)"') { $Matches[1] } else { "unknown" }
-                $cmd = if ($line -match '"cmd"\s*:\s*"([^"]+)"') { $Matches[1] } else { "" }
+
+            # A regex-based field extraction here used to break on any embedded double-quote in
+            # cmd (e.g. powershell -c "...") - confirmed live: cJSON escapes it to \" on the wire,
+            # but [^"]+ doesn't know that and stops capturing at that literal " anyway, silently
+            # truncating the command. ConvertFrom-Json handles JSON escaping correctly.
+            $msg = $null
+            try { $msg = $line | ConvertFrom-Json } catch { continue }
+            if ($msg.type -eq 'shell_exec') {
+                $cmdId = if ($msg.commandId) { $msg.commandId } else { "unknown" }
+                $cmd = if ($msg.cmd) { $msg.cmd } else { "" }
                 
                 if ($cmd.Length -eq 0) {
                     $targetPort.WriteLine('{"type":"shell_output","commandId":"' + $cmdId + '","data":"","done":true}')
@@ -236,7 +240,14 @@ function Main {
                 
                 # Run the command and capture output
                 try {
-                    $output = & powershell -NoProfile -NonInteractive -Command $cmd 2>&1 | Out-String
+                    # -EncodedCommand (base64 of the UTF-16LE text), not -Command $cmd: confirmed
+                    # live that -Command re-serializes $cmd into the child process's command line,
+                    # which mangles any quoting/variable syntax $cmd itself contains (e.g. ran
+                    # 'echo "hello world"' as two separate statements instead of one echo call).
+                    # Encoding sidesteps that re-parsing entirely - the child decodes the exact
+                    # original text with no shell-level quoting involved at all.
+                    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($cmd))
+                    $output = & powershell -NoProfile -NonInteractive -EncodedCommand $encoded 2>&1 | Out-String
                 } catch {
                     $output = $_.Exception.Message
                 }
