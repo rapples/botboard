@@ -28,6 +28,7 @@
   .tabs button { background:none; border:1px solid transparent; color:var(--fg); border-radius:8px 8px 0 0; padding:8px 12px; }
   .tabs button[aria-selected="true"] { border-color:var(--line); border-bottom-color:var(--card); background:var(--card); font-weight:600; color:var(--accent); }
   .shell-panel { background:var(--bg); background:color-mix(in srgb, var(--accent) 6%, var(--bg)); grid-template-columns:minmax(0, 1fr); }
+  #shortcutStatus:empty { display:none; }
   #shellOut { background:var(--bg); border:1px solid var(--line); border-radius:8px; min-height:120px; max-height:55vh; overflow:auto; padding:10px; margin:0; font:13px/1.4 ui-monospace, monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
   .tabpanel[hidden] { display:none; }
 </style>
@@ -107,6 +108,15 @@
       <input id="shellCmd" placeholder="Shell command to run on the target (via WinUSB agent)" aria-label="Shell command" maxlength="4000">
       <button>Run</button>
     </form>
+    <div class="row" id="altShortcuts" role="group" aria-label="Alt shortcuts">
+      <button type="button" data-key="alt+tab">Alt+Tab</button>
+      <button type="button" data-key="alt+shift+tab">Alt+Shift+Tab</button>
+      <button type="button" data-key="alt+f4">Alt+F4</button>
+      <button type="button" data-key="alt+esc">Alt+Esc</button>
+      <button type="button" data-key="alt+enter">Alt+Enter</button>
+      <button type="button" data-key="alt+space">Alt+Space</button>
+    </div>
+    <div id="shortcutStatus" role="status"></div>
     <pre id="shellOut" aria-label="Shell output" aria-live="polite" tabindex="0"></pre>
   </section>
   </div>
@@ -209,6 +219,7 @@ async function refresh() {
 const send = async (action, args) => {
   const r = await api('commands', { v: 1, commandId: crypto.randomUUID(), seq: Date.now(), expiresAt: Date.now() + 5000, action, args });
   log(`${action} -> ${r.status} ${r.text}`); refresh();
+  return r;
 };
 $('token').addEventListener('change', () => { try { sessionStorage.setItem('bb-token', $('token').value.trim()); } catch {} refresh(); });
 $('dev').addEventListener('change', () => { try { localStorage.setItem('bb-dev', $('dev').value.trim()); } catch {} refresh(); });
@@ -316,6 +327,28 @@ $('rawForm').addEventListener('submit', (e) => {
   if (typeof m?.action !== 'string') { log('raw: needs {"action":"...","args":{...}}'); return; }
   send(m.action, m.args);
 });
+const shortcutButtons = [...$('altShortcuts').querySelectorAll('button')];
+let shortcutPending = false;
+for (const button of shortcutButtons) {
+  button.addEventListener('click', async () => {
+    if (shortcutPending) return;
+    shortcutPending = true;
+    const label = button.textContent;
+    const status = $('shortcutStatus');
+    status.textContent = `Sending ${label}…`;
+    try {
+      const r = await send('press_key', { key: button.dataset.key });
+      const body = JSON.parse(r.text);
+      status.textContent = r.status === 200 && body.state === 'hid_sent'
+        ? `${label} sent`
+        : `${label}: ${body.error || body.state || `HTTP ${r.status}`}`;
+    } catch {
+      status.textContent = `${label}: response unavailable`;
+    } finally {
+      shortcutPending = false;
+    }
+  });
+}
 $('shellForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const cmd = $('shellCmd').value;
