@@ -27,6 +27,8 @@
   .tabs { display:flex; gap:4px; flex-wrap:wrap; border-bottom:1px solid var(--line); padding-bottom:0; }
   .tabs button { background:none; border:1px solid transparent; color:var(--fg); border-radius:8px 8px 0 0; padding:8px 12px; }
   .tabs button[aria-selected="true"] { border-color:var(--line); border-bottom-color:var(--card); background:var(--card); font-weight:600; color:var(--accent); }
+  .shell-panel { background:var(--bg); background:color-mix(in srgb, var(--accent) 6%, var(--bg)); grid-template-columns:minmax(0, 1fr); }
+  #shellOut { background:var(--bg); border:1px solid var(--line); border-radius:8px; min-height:120px; max-height:55vh; overflow:auto; padding:10px; margin:0; font:13px/1.4 ui-monospace, monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
   .tabpanel[hidden] { display:none; }
 </style>
 </head>
@@ -55,6 +57,7 @@
   </section>
   <div class="tabs" role="tablist">
     <button role="tab" id="tab-setup" aria-controls="panel-setup" aria-selected="true">Setup</button>
+    <button role="tab" id="tab-shell" aria-controls="panel-shell" aria-selected="false">Shell</button>
     <button role="tab" id="tab-input" aria-controls="panel-input" aria-selected="false">Send input</button>
     <button role="tab" id="tab-profile" aria-controls="panel-profile" aria-selected="false">USB profile</button>
     <button role="tab" id="tab-debug" aria-controls="panel-debug" aria-selected="false">Debug</button>
@@ -98,6 +101,15 @@
     </div>
   </section>
   </div>
+  <div class="tabpanel" id="panel-shell" role="tabpanel" aria-labelledby="tab-shell" hidden>
+  <section class="shell-panel">
+    <form class="row" id="shellForm">
+      <input id="shellCmd" placeholder="Shell command to run on the target (via WinUSB agent)" aria-label="Shell command" maxlength="4000">
+      <button>Run</button>
+    </form>
+    <pre id="shellOut" aria-label="Shell output" aria-live="polite" tabindex="0"></pre>
+  </section>
+  </div>
   <div class="tabpanel" id="panel-input" role="tabpanel" aria-labelledby="tab-input" hidden>
   <section>
     <h2>Send input</h2>
@@ -123,11 +135,6 @@
       <span id="enrollState" style="opacity:.75">Not enrolled</span>
     </div>
     <div style="font-size:14px;opacity:.75">One-time: types a Win+R command that installs and configures RustDesk for unattended access, using the server/key/password sent to the board above - nothing to type on the target machine itself.</div>
-    <form class="row" id="shellForm">
-      <input id="shellCmd" placeholder="Shell command to run on the target (via WinUSB agent)" aria-label="Shell command" maxlength="4000">
-      <button>Run</button>
-    </form>
-    <pre id="shellOut" aria-live="polite" style="font:13px/1.4 ui-monospace, monospace; max-height:160px; overflow:auto; margin:0; white-space:pre-wrap;"></pre>
   </section>
   </div>
   <div class="tabpanel" id="panel-profile" role="tabpanel" aria-labelledby="tab-profile" hidden>
