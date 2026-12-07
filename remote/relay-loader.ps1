@@ -16,11 +16,16 @@
 # chunk - or will retry the same one - until it sees that ACK. $ChunkSize here must match the
 # server's RELAY_CHUNK_BYTES exactly, or an ACK stops meaning what the server thinks it means.
 $ChunkSize = 2048
+# The leading comma on each returned array forces PowerShell to output it as a single object -
+# without it, a zero-length byte[] silently collapses to $null on return (confirmed live:
+# WriteAllBytes then throws "Value cannot be null"), which a non-empty blob never hit. This only
+# matters once something relays a blob that can legitimately be empty (e.g. the agent-install
+# wrapper's unused second blob - see renderAgentInstall in server.ts).
 function ReadExact($n) {
     $b = New-Object byte[] $n
     $o = 0
     while ($o -lt $n) { $o += $s.Read($b, $o, $n - $o) }
-    $b
+    ,$b
 }
 function ReadN($n) {
     $b = New-Object byte[] $n
@@ -32,12 +37,12 @@ function ReadN($n) {
         $o += $take
         $s.WriteLine('ACK')
     }
-    $b
+    ,$b
 }
 function RB() {
     $h = ReadN 4
     $n = ($h[0] * 16777216) + ($h[1] * 65536) + ($h[2] * 256) + $h[3]
-    ReadN $n
+    ,(ReadN $n)
 }
 $sc = Join-Path $env:TEMP 'r.ps1'
 $ins = Join-Path $env:TEMP 'rustdesk-setup.exe'

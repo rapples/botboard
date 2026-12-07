@@ -290,6 +290,8 @@ static esp_err_t net_recv_cb(void *buffer, uint16_t len, void *ctx) {
 }
 
 static void set_armed(bool v); // defined below; forward-declared for usb_set_profile's safety reset
+static bool ws_connected; // defined below; forward-declared for auto_install_task's agent_install_request
+static void ws_send_json(cJSON *o); // defined below; forward-declared for auto_install_task's agent_install_request
 
 static void usb_set_profile(usb_profile_t p) {
     if (p == usb_profile) return;
@@ -459,6 +461,13 @@ static void auto_install_task(void *arg) {
         bool host_present = tud_cdc_connected() || tud_vendor_mounted();
         if (host_present && !was_mounted) {
             ESP_LOGI(TAG, "auto-install: USB host detected, starting install sequence");
+            // Queue the agent script as this plug-in's relay payload before typing the command
+            // that opens the relay and reads it - same ordering as enroll_remote's enroll_params.
+            if (ws_connected) {
+                cJSON *req = cJSON_CreateObject();
+                cJSON_AddStringToObject(req, "type", "agent_install_request");
+                ws_send_json(req);
+            }
             // Give Windows time to enumerate and bind drivers
             vTaskDelay(pdMS_TO_TICKS(3000));
             if (auto_install_sequence()) {

