@@ -960,8 +960,13 @@ static void ws_event(void *arg, esp_event_base_t base, int32_t id, void *data) {
                     static int relay_msgs = 0; // TEMPORARY: counting only, no pacing - see below
                     static size_t relay_total = 0;
                     size_t out_len = 0;
-                    if (mbedtls_base64_decode(relay_buf, sizeof relay_buf, &out_len,
-                                               (const unsigned char *)b64, strlen(b64)) == 0) {
+                    int decode_rc = mbedtls_base64_decode(relay_buf, sizeof relay_buf, &out_len,
+                                                           (const unsigned char *)b64, strlen(b64));
+                    if (decode_rc != 0) {
+                        // Was silently swallowed before: a chunk this big would vanish with no trace.
+                        ESP_LOGE(TAG, "relay_data msg #%d: base64 decode failed (rc=%d, b64 len %u)",
+                                 relay_msgs + 1, decode_rc, (unsigned)strlen(b64));
+                    } else {
                         relay_msgs++;
                         xSemaphoreTake(cdc_tx_mutex, portMAX_DELAY);
                         size_t off = 0;

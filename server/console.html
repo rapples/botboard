@@ -24,6 +24,10 @@
   .dot.ok { background:var(--ok); } .dot.no { background:var(--bad); }
   .light { display:inline-flex; align-items:center; }
   #log { font:13px/1.4 ui-monospace, monospace; max-height:220px; overflow:auto; margin:0; white-space:pre-wrap; }
+  .tabs { display:flex; gap:4px; flex-wrap:wrap; border-bottom:1px solid var(--line); padding-bottom:0; }
+  .tabs button { background:none; border:1px solid transparent; color:var(--fg); border-radius:8px 8px 0 0; padding:8px 12px; }
+  .tabs button[aria-selected="true"] { border-color:var(--line); border-bottom-color:var(--card); background:var(--card); font-weight:600; color:var(--accent); }
+  .tabpanel[hidden] { display:none; }
 </style>
 </head>
 <body>
@@ -49,6 +53,14 @@
       <span class="light"><span id="installDot" class="dot"></span><span id="installState">Auto-install: —</span></span>
     </div>
   </section>
+  <div class="tabs" role="tablist">
+    <button role="tab" id="tab-setup" aria-controls="panel-setup" aria-selected="true">Setup</button>
+    <button role="tab" id="tab-input" aria-controls="panel-input" aria-selected="false">Send input</button>
+    <button role="tab" id="tab-profile" aria-controls="panel-profile" aria-selected="false">USB profile</button>
+    <button role="tab" id="tab-debug" aria-controls="panel-debug" aria-selected="false">Debug</button>
+    <button role="tab" id="tab-log" aria-controls="panel-log" aria-selected="false">Log</button>
+  </div>
+  <div class="tabpanel" id="panel-setup" role="tabpanel" aria-labelledby="tab-setup">
   <section>
     <h2>Setup (USB, Chrome/Edge only)</h2>
     <div class="row">
@@ -85,6 +97,8 @@
       <span class="light"><span id="remoteDot" class="dot"></span><span id="remoteState">Not sent</span></span>
     </div>
   </section>
+  </div>
+  <div class="tabpanel" id="panel-input" role="tabpanel" aria-labelledby="tab-input" hidden>
   <section>
     <h2>Send input</h2>
     <form class="row" id="typeForm">
@@ -115,6 +129,8 @@
     </form>
     <pre id="shellOut" aria-live="polite" style="font:13px/1.4 ui-monospace, monospace; max-height:160px; overflow:auto; margin:0; white-space:pre-wrap;"></pre>
   </section>
+  </div>
+  <div class="tabpanel" id="panel-profile" role="tabpanel" aria-labelledby="tab-profile" hidden>
   <section>
     <h2>USB profile</h2>
     <div class="row">
@@ -124,6 +140,8 @@
     </div>
     <div style="font-size:14px;opacity:.75">Switching forces a real USB disconnect/reconnect on the target. "+ USB Ethernet" NATs the new adapter to this board's Wi-Fi (192.168.7.0/24), not persisted across reboot.</div>
   </section>
+  </div>
+  <div class="tabpanel" id="panel-debug" role="tabpanel" aria-labelledby="tab-debug" hidden>
   <section>
     <h2>Raw command (debug)</h2>
     <form class="row" id="rawForm">
@@ -132,10 +150,13 @@
     </form>
     <div style="font-size:14px;opacity:.75">Posts any action/args pair straight to /commands - bypasses every button above, for exercising actions this page has no form for yet.</div>
   </section>
+  </div>
+  <div class="tabpanel" id="panel-log" role="tabpanel" aria-labelledby="tab-log" hidden>
   <section>
     <h2>Log</h2>
     <pre id="log" aria-live="polite"></pre>
   </section>
+  </div>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -192,6 +213,17 @@ $('speedForm').addEventListener('submit', (e) => { e.preventDefault(); send('set
 $('profileHid').addEventListener('click', () => send('set_profile', { profile: 'hid' }));
 $('profileHidNet').addEventListener('click', () => send('set_profile', { profile: 'hid_net' }));
 setInterval(refresh, 2000); refresh();
+
+// ---- Tabs ----
+const tabs = [...document.querySelectorAll('.tabs button')];
+function selectTab(tab) {
+  for (const t of tabs) {
+    const sel = t === tab;
+    t.setAttribute('aria-selected', sel);
+    $(t.getAttribute('aria-controls')).hidden = !sel;
+  }
+}
+for (const t of tabs) t.addEventListener('click', () => selectTab(t));
 
 // ---- USB setup: the board scans Wi-Fi and the password goes to the board only, never to the server ----
 let port, writer, lineBuf = '';
