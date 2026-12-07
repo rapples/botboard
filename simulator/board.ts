@@ -16,7 +16,7 @@ ws.onopen = () => {
 ws.onmessage = (e) => {
   const c = JSON.parse(String(e.data));
   if (c.type !== 'command') return;
-  const ok = armed || c.action === 'release_all';
+  const ok = armed || c.action === 'release_all' || c.action === 'set_speed' || c.action === 'set_profile';
   console.log(`${ok ? 'HID' : 'REJECT'} ${c.action}${c.action === 'type_text' ? ` (${c.args.text.length} chars)` : ''}`);
   ws.send(JSON.stringify({ type: 'ack', commandId: c.commandId, state: ok ? 'hid_sent' : 'rejected' }));
 };
